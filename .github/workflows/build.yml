@@ -3,7 +3,7 @@ name: GREENLINK Build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, master]
 
 permissions:
   contents: read
@@ -12,48 +12,34 @@ jobs:
   android:
     name: Build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and prepare project
+      - name: Find and extract GREENLINK source ZIP
         shell: bash
         run: |
           set -euo pipefail
-          ARCHIVE="$(find "$GITHUB_WORKSPACE" -maxdepth 5 -type f -iname '*.zip' -not -path '*/.git/*' | head -n 1 || true)"
-          if [ -n "$ARCHIVE" ]; then
-            echo "Using archive: $ARCHIVE"
-            mkdir -p "$RUNNER_TEMP/greenlink-source"
-            unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/greenlink-source"
-            PROJECT_DIR="$(find "$RUNNER_TEMP/greenlink-source" -type f -name pubspec.yaml -printf '%h\n' | head -n 1)"
-          elif [ -f "$GITHUB_WORKSPACE/pubspec.yaml" ]; then
-            echo "No ZIP found; preparing Flutter files uploaded directly to repository root."
-            PROJECT_DIR="$GITHUB_WORKSPACE"
-          else
-            echo "ERROR: No ZIP archive or root pubspec.yaml found in the repository."
+          ZIP_FILE="./GREENLINK-source-1.0.3.zip"
+          if [ ! -f "$ZIP_FILE" ]; then ZIP_FILE="$(find . -maxdepth 1 -type f -iname 'GREENLINK-source-*.zip' -print | sort -V | tail -n 1)"; fi
+          if [ -z "$ZIP_FILE" ]; then
+            echo 'No source ZIP found in repository root. Upload GREENLINK-source-1.0.3.zip first.'
             exit 1
           fi
-
-          if [ -z "${PROJECT_DIR:-}" ] || [ ! -f "$PROJECT_DIR/pubspec.yaml" ]; then
-            echo "ERROR: Could not locate the Flutter project (pubspec.yaml)."
+          mkdir -p extracted
+          unzip -q "$ZIP_FILE" -d extracted
+          PROJECT_FILE="$(find extracted -type f -name pubspec.yaml -print -quit)"
+          if [ -z "$PROJECT_FILE" ]; then
+            echo 'pubspec.yaml was not found inside the ZIP.'
             exit 1
           fi
+          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
 
-          mkdir -p "$PROJECT_DIR/lib" "$PROJECT_DIR/lib/widgets" "$PROJECT_DIR/lib/screens" "$PROJECT_DIR/lib/services" "$PROJECT_DIR/lib/models" "$PROJECT_DIR/assets/images"
-          [ ! -f "$PROJECT_DIR/lib/main.dart" ] && [ -f "$PROJECT_DIR/main.dart" ] && mv "$PROJECT_DIR/main.dart" "$PROJECT_DIR/lib/main.dart" || true
-          [ ! -f "$PROJECT_DIR/lib/widgets/glass_card.dart" ] && [ -f "$PROJECT_DIR/glass_card.dart" ] && mv "$PROJECT_DIR/glass_card.dart" "$PROJECT_DIR/lib/widgets/glass_card.dart" || true
-          [ ! -f "$PROJECT_DIR/lib/screens/home_screen.dart" ] && [ -f "$PROJECT_DIR/home_screen.dart" ] && mv "$PROJECT_DIR/home_screen.dart" "$PROJECT_DIR/lib/screens/home_screen.dart" || true
-          [ ! -f "$PROJECT_DIR/lib/services/transfer_service.dart" ] && [ -f "$PROJECT_DIR/transfer_service.dart" ] && mv "$PROJECT_DIR/transfer_service.dart" "$PROJECT_DIR/lib/services/transfer_service.dart" || true
-          [ ! -f "$PROJECT_DIR/lib/models/transfer_session.dart" ] && [ -f "$PROJECT_DIR/transfer_session.dart" ] && mv "$PROJECT_DIR/transfer_session.dart" "$PROJECT_DIR/lib/models/transfer_session.dart" || true
-          if [ -f "$PROJECT_DIR/greenlink_logo.png" ] && [ ! -f "$PROJECT_DIR/assets/images/greenlink_logo.png" ]; then
-            mv "$PROJECT_DIR/greenlink_logo.png" "$PROJECT_DIR/assets/images/greenlink_logo.png"
-          fi
-          if [ -f "$PROJECT_DIR/AndroidManifest.xml" ]; then
-            mkdir -p "$PROJECT_DIR/android/app/src/main"
-            mv "$PROJECT_DIR/AndroidManifest.xml" "$PROJECT_DIR/android/app/src/main/AndroidManifest.xml"
-          fi
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -65,7 +51,7 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter create --platforms=android --project-name greenlink .
 
-      - name: Install dependencies
+      - name: Get dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
@@ -83,56 +69,21 @@ jobs:
   windows:
     name: Build Windows app
     runs-on: windows-latest
-    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and prepare project
+      - name: Find and extract GREENLINK source ZIP
         shell: pwsh
         run: |
-          $archive = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Recurse -File -Filter *.zip |
-            Where-Object { $_.FullName -notmatch '\\.git\\' } |
-            Select-Object -First 1
-
-          if ($archive) {
-            Write-Host "Using archive: $($archive.FullName)"
-            $extractDir = Join-Path $env:RUNNER_TEMP 'greenlink-source'
-            New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
-            Expand-Archive -LiteralPath $archive.FullName -DestinationPath $extractDir -Force
-            $pubspec = Get-ChildItem -Path $extractDir -Recurse -File -Filter pubspec.yaml | Select-Object -First 1
-            if (-not $pubspec) { throw 'Could not find pubspec.yaml inside ZIP.' }
-            $projectDir = $pubspec.Directory.FullName
-          } elseif (Test-Path (Join-Path $env:GITHUB_WORKSPACE 'pubspec.yaml')) {
-            Write-Host 'No ZIP found; preparing Flutter files uploaded directly to repository root.'
-            $projectDir = $env:GITHUB_WORKSPACE
-          } else {
-            throw 'No ZIP archive or root pubspec.yaml found in the repository.'
-          }
-
-          $lib = Join-Path $projectDir 'lib'
-          $widgets = Join-Path $lib 'widgets'
-          $screens = Join-Path $lib 'screens'
-          $services = Join-Path $lib 'services'
-          $models = Join-Path $lib 'models'
-          $images = Join-Path $projectDir 'assets/images'
-          @($lib, $widgets, $screens, $services, $models, $images) | ForEach-Object {
-            New-Item -ItemType Directory -Force -Path $_ | Out-Null
-          }
-
-          $moves = @(
-            @{ From='main.dart'; To=(Join-Path $lib 'main.dart') },
-            @{ From='glass_card.dart'; To=(Join-Path $widgets 'glass_card.dart') },
-            @{ From='home_screen.dart'; To=(Join-Path $screens 'home_screen.dart') },
-            @{ From='transfer_service.dart'; To=(Join-Path $services 'transfer_service.dart') },
-            @{ From='transfer_session.dart'; To=(Join-Path $models 'transfer_session.dart') },
-            @{ From='greenlink_logo.png'; To=(Join-Path $images 'greenlink_logo.png') }
-          )
-          foreach ($item in $moves) {
-            $from = Join-Path $projectDir $item.From
-            if ((Test-Path $from) -and -not (Test-Path $item.To)) { Move-Item -LiteralPath $from -Destination $item.To }
-          }
-          "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $zip = Get-Item -Path GREENLINK-source-1.0.3.zip -ErrorAction SilentlyContinue
+          if (-not $zip) { $zip = Get-ChildItem -Path . -File -Filter 'GREENLINK-source-*.zip' | Sort-Object Name -Descending | Select-Object -First 1 }
+          if (-not $zip) { throw 'No source ZIP found in repository root. Upload GREENLINK-source-1.0.3.zip first.' }
+          New-Item -ItemType Directory -Force -Path extracted | Out-Null
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath extracted -Force
+          $pubspec = Get-ChildItem -Path extracted -Filter pubspec.yaml -File -Recurse | Select-Object -First 1
+          if (-not $pubspec) { throw 'pubspec.yaml was not found inside the ZIP.' }
+          "PROJECT_DIR=$($pubspec.Directory.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -140,11 +91,14 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+
       - name: Generate Windows platform files
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter create --platforms=windows --project-name greenlink .
 
-      - name: Install dependencies
+      - name: Get dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
@@ -152,9 +106,9 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter build windows --release
 
-      - name: Upload Windows build
+      - name: Upload Windows release folder
         uses: actions/upload-artifact@v4
         with:
-          name: GREENLINK-Windows
-          path: ${{ env.PROJECT_DIR }}/build/windows/x64/runner/Release/**
+          name: GREENLINK-Windows-Release
+          path: ${{ env.PROJECT_DIR }}/build/windows/x64/runner/Release/
           if-no-files-found: error
