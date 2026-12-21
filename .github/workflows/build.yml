@@ -1,3 +1,4 @@
+
 name: GREENLINK Build
 
 on:
@@ -11,31 +12,47 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Extract project
+        run: |
+          unzip GREENLINK-source-1.0.1.zip
+          cd GREENLINK
+          echo "PROJECT_DIR=$PWD" >> $GITHUB_ENV
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
 
-      - run: flutter pub get
-      - run: flutter build apk --release
+      - name: Build APK
+        working-directory: GREENLINK
+        run: |
+          flutter pub get
+          flutter build apk --release
 
       - uses: actions/upload-artifact@v4
         with:
           name: GREENLINK-Android-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: GREENLINK/build/app/outputs/flutter-apk/app-release.apk
 
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Extract project
+        run: |
+          7z x GREENLINK-source-1.0.1.zip
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
 
-      - run: flutter pub get
-      - run: flutter build windows --release
+      - name: Build Windows
+        working-directory: GREENLINK
+        run: |
+          flutter pub get
+          flutter build windows --release
 
       - uses: actions/upload-artifact@v4
         with:
           name: GREENLINK-Windows
-          path: build/windows/x64/runner/Release/
+          path: GREENLINK/build/windows/x64/runner/Release/
