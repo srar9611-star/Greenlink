@@ -1,4 +1,3 @@
-
 name: GREENLINK Build
 
 on:
@@ -6,53 +5,156 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   android:
+    name: Build Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Extract project
+      - name: Find and prepare project
+        shell: bash
         run: |
-          unzip GREENLINK-source-1.0.1.zip
-          cd GREENLINK
-          echo "PROJECT_DIR=$PWD" >> $GITHUB_ENV
+          set -euo pipefail
+          ARCHIVE="$(find "$GITHUB_WORKSPACE" -maxdepth 5 -type f -iname '*.zip' -not -path '*/.git/*' | head -n 1 || true)"
+          if [ -n "$ARCHIVE" ]; then
+            echo "Using archive: $ARCHIVE"
+            mkdir -p "$RUNNER_TEMP/greenlink-source"
+            unzip -q "$ARCHIVE" -d "$RUNNER_TEMP/greenlink-source"
+            PROJECT_DIR="$(find "$RUNNER_TEMP/greenlink-source" -type f -name pubspec.yaml -printf '%h\n' | head -n 1)"
+          elif [ -f "$GITHUB_WORKSPACE/pubspec.yaml" ]; then
+            echo "No ZIP found; preparing Flutter files uploaded directly to repository root."
+            PROJECT_DIR="$GITHUB_WORKSPACE"
+          else
+            echo "ERROR: No ZIP archive or root pubspec.yaml found in the repository."
+            exit 1
+          fi
 
-      - uses: subosito/flutter-action@v2
+          if [ -z "${PROJECT_DIR:-}" ] || [ ! -f "$PROJECT_DIR/pubspec.yaml" ]; then
+            echo "ERROR: Could not locate the Flutter project (pubspec.yaml)."
+            exit 1
+          fi
+
+          mkdir -p "$PROJECT_DIR/lib" "$PROJECT_DIR/lib/widgets" "$PROJECT_DIR/lib/screens" "$PROJECT_DIR/lib/services" "$PROJECT_DIR/lib/models" "$PROJECT_DIR/assets/images"
+          [ ! -f "$PROJECT_DIR/lib/main.dart" ] && [ -f "$PROJECT_DIR/main.dart" ] && mv "$PROJECT_DIR/main.dart" "$PROJECT_DIR/lib/main.dart" || true
+          [ ! -f "$PROJECT_DIR/lib/widgets/glass_card.dart" ] && [ -f "$PROJECT_DIR/glass_card.dart" ] && mv "$PROJECT_DIR/glass_card.dart" "$PROJECT_DIR/lib/widgets/glass_card.dart" || true
+          [ ! -f "$PROJECT_DIR/lib/screens/home_screen.dart" ] && [ -f "$PROJECT_DIR/home_screen.dart" ] && mv "$PROJECT_DIR/home_screen.dart" "$PROJECT_DIR/lib/screens/home_screen.dart" || true
+          [ ! -f "$PROJECT_DIR/lib/services/transfer_service.dart" ] && [ -f "$PROJECT_DIR/transfer_service.dart" ] && mv "$PROJECT_DIR/transfer_service.dart" "$PROJECT_DIR/lib/services/transfer_service.dart" || true
+          [ ! -f "$PROJECT_DIR/lib/models/transfer_session.dart" ] && [ -f "$PROJECT_DIR/transfer_session.dart" ] && mv "$PROJECT_DIR/transfer_session.dart" "$PROJECT_DIR/lib/models/transfer_session.dart" || true
+          if [ -f "$PROJECT_DIR/greenlink_logo.png" ] && [ ! -f "$PROJECT_DIR/assets/images/greenlink_logo.png" ]; then
+            mv "$PROJECT_DIR/greenlink_logo.png" "$PROJECT_DIR/assets/images/greenlink_logo.png"
+          fi
+          if [ -f "$PROJECT_DIR/AndroidManifest.xml" ]; then
+            mkdir -p "$PROJECT_DIR/android/app/src/main"
+            mv "$PROJECT_DIR/AndroidManifest.xml" "$PROJECT_DIR/android/app/src/main/AndroidManifest.xml"
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
 
-      - name: Build APK
-        working-directory: GREENLINK
-        run: |
-          flutter pub get
-          flutter build apk --release
+      - name: Generate Android platform files
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter create --platforms=android --project-name greenlink .
 
-      - uses: actions/upload-artifact@v4
+      - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
+
+      - name: Build release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: GREENLINK-Android-APK
-          path: GREENLINK/build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
 
   windows:
+    name: Build Windows app
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Extract project
+      - name: Find and prepare project
+        shell: pwsh
         run: |
-          7z x GREENLINK-source-1.0.1.zip
+          $archive = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Recurse -File -Filter *.zip |
+            Where-Object { $_.FullName -notmatch '\\.git\\' } |
+            Select-Object -First 1
 
-      - uses: subosito/flutter-action@v2
+          if ($archive) {
+            Write-Host "Using archive: $($archive.FullName)"
+            $extractDir = Join-Path $env:RUNNER_TEMP 'greenlink-source'
+            New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+            Expand-Archive -LiteralPath $archive.FullName -DestinationPath $extractDir -Force
+            $pubspec = Get-ChildItem -Path $extractDir -Recurse -File -Filter pubspec.yaml | Select-Object -First 1
+            if (-not $pubspec) { throw 'Could not find pubspec.yaml inside ZIP.' }
+            $projectDir = $pubspec.Directory.FullName
+          } elseif (Test-Path (Join-Path $env:GITHUB_WORKSPACE 'pubspec.yaml')) {
+            Write-Host 'No ZIP found; preparing Flutter files uploaded directly to repository root.'
+            $projectDir = $env:GITHUB_WORKSPACE
+          } else {
+            throw 'No ZIP archive or root pubspec.yaml found in the repository.'
+          }
+
+          $lib = Join-Path $projectDir 'lib'
+          $widgets = Join-Path $lib 'widgets'
+          $screens = Join-Path $lib 'screens'
+          $services = Join-Path $lib 'services'
+          $models = Join-Path $lib 'models'
+          $images = Join-Path $projectDir 'assets/images'
+          @($lib, $widgets, $screens, $services, $models, $images) | ForEach-Object {
+            New-Item -ItemType Directory -Force -Path $_ | Out-Null
+          }
+
+          $moves = @(
+            @{ From='main.dart'; To=(Join-Path $lib 'main.dart') },
+            @{ From='glass_card.dart'; To=(Join-Path $widgets 'glass_card.dart') },
+            @{ From='home_screen.dart'; To=(Join-Path $screens 'home_screen.dart') },
+            @{ From='transfer_service.dart'; To=(Join-Path $services 'transfer_service.dart') },
+            @{ From='transfer_session.dart'; To=(Join-Path $models 'transfer_session.dart') },
+            @{ From='greenlink_logo.png'; To=(Join-Path $images 'greenlink_logo.png') }
+          )
+          foreach ($item in $moves) {
+            $from = Join-Path $projectDir $item.From
+            if ((Test-Path $from) -and -not (Test-Path $item.To)) { Move-Item -LiteralPath $from -Destination $item.To }
+          }
+          "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
 
-      - name: Build Windows
-        working-directory: GREENLINK
-        run: |
-          flutter pub get
-          flutter build windows --release
+      - name: Generate Windows platform files
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter create --platforms=windows --project-name greenlink .
 
-      - uses: actions/upload-artifact@v4
+      - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
+
+      - name: Build Windows release
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter build windows --release
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
         with:
           name: GREENLINK-Windows
-          path: GREENLINK/build/windows/x64/runner/Release/
+          path: ${{ env.PROJECT_DIR }}/build/windows/x64/runner/Release/**
+          if-no-files-found: error
